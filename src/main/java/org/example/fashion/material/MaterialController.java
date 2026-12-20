@@ -12,10 +12,23 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class MaterialController {
     private final MaterialRegistrationService service;
+    private final KnowledgeService knowledge;
+
+    @PostMapping("/{materialId}/withdraw")
+    public ApiResponse<Void> withdraw(@PathVariable Long runId, @PathVariable Long materialId) {
+        knowledge.withdraw(runId, materialId);
+        return ApiResponse.ok(null);
+    }
 
     @PostMapping
     public ApiResponse<MaterialView> register(@PathVariable Long runId, @RequestBody TextMaterial input) {
         return ApiResponse.ok(service.register(runId, input));
+    }
+
+    @PostMapping("/files")
+    public ApiResponse<MaterialView> upload(@PathVariable Long runId, @ModelAttribute TextMaterial input,
+            @RequestParam org.springframework.web.multipart.MultipartFile file) {
+        return ApiResponse.ok(service.upload(runId, input, file));
     }
 
     @GetMapping

@@ -26,4 +26,15 @@ public class WorkflowController {
     public ApiResponse<RunView> get(@PathVariable Long runId) {
         return ApiResponse.ok(RunView.of(workflow.get(runId)));
     }
+
+    @PostMapping("/{runId}/steps/{stepCode}")
+    public ApiResponse<?> step(@PathVariable Long runId, @PathVariable String stepCode,
+                               @RequestBody WorkflowService.StepInput input) {
+        return ApiResponse.ok(workflow.execute(runId, stepCode, input));
+    }
+
+    @PostMapping("/{runId}/execute")
+    public ApiResponse<?> execute(@PathVariable Long runId, @RequestBody WorkflowService.StepInput input) {
+        return ApiResponse.ok(workflow.execute(runId, null, input));
+    }
 }
