@@ -2,12 +2,11 @@ package org.example.fashion.verification;
 
 import java.util.List;
 import java.util.HashSet;
-import org.example.fashion.requirement.RequirementService;
+import org.example.fashion.document.ApprovedSnapshots;
 import org.example.fashion.requirement.dto.VersionView;
 import org.example.fashion.verification.dto.*;
 import org.example.fashion.verification.entity.*;
 import org.example.fashion.verification.mapper.*;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
@@ -19,25 +18,20 @@ public class VerificationServiceImpl {
     private final TestCaseMapper cases;
     private final RequirementTestMapper mappings;
     private final TestResultMapper results;
-    private final ObjectProvider<RequirementService> requirements;
+    private final ApprovedSnapshots snapshots;
+    private final FeedbackMapper feedback;
 
     public VerificationServiceImpl(TestCaseMapper cases, RequirementTestMapper mappings,
-            TestResultMapper results, ObjectProvider<RequirementService> requirements) {
+            TestResultMapper results, ApprovedSnapshots snapshots, FeedbackMapper feedback) {
         this.cases = cases;
         this.mappings = mappings;
         this.results = results;
-        this.requirements = requirements;
+        this.snapshots = snapshots;
+        this.feedback = feedback;
     }
 
     public VersionView approved(Long versionId) {
-        if (versionId == null) throw error(400, "请选择需求版本");
-        var service = requirements.getIfAvailable();
-        if (service == null) throw error(503, "批准版本服务尚未接入");
-        var version = service.getApprovedVersion(versionId);
-        if (version == null || !versionId.equals(version.versionId()) || !"APPROVED".equals(version.state())) {
-            throw error(409, "必须使用指定的批准版本");
-        }
-        return version;
+        return snapshots.get(versionId);
     }
 
     public static ResponseStatusException error(int code, String message) {
@@ -81,6 +75,7 @@ public class VerificationServiceImpl {
         var allowed = version.requirements().stream().map(r -> r.requirementId()).toList();
         var unique = new HashSet<String>();
         for (var m : input.mappings()) {
+            if (m == null || m.requirementId() == null) throw error(400, "请提供有效的需求映射");
             if (!allowed.contains(m.requirementId())) throw error(409, "需求不属于指定版本");
             String key = m.requirementId() + "/" + required(m.acceptanceCode(), "验收编号");
             if (!unique.add(key)) throw error(400, "验收映射重复");
@@ -126,9 +121,11 @@ public class VerificationServiceImpl {
     }
 
     public record Status(List<CaseView> cases, List<ResultView> results, int methodCount,
-                         boolean complete, List<String> unresolved) {}
+                         boolean complete, List<String> unresolved, int confirmedRequirements,
+                         int tracedRequirements, Double traceCoverage) {}
 
     public Status status(Long versionId) {
+        var version = approved(versionId);
         var tests = getCases(versionId);
         var records = getResults(versionId);
         var missing = new java.util.ArrayList<String>();
@@ -140,8 +137,25 @@ public class VerificationServiceImpl {
                 missing.add(test.code());
             }
         }
+        var confirmed = version.requirements().stream()
+                .filter(r -> "CONFIRMED".equals(r.reviewState())).toList();
+        int covered = 0;
+        for (var item : confirmed) {
+            boolean mapped = tests.stream().anyMatch(t -> t.mappings().stream()
+                    .anyMatch(m -> item.requirementId().equals(m.requirementId())));
+            if (!mapped) missing.add(item.code() + " 缺测试映射");
+            if (item.sources().isEmpty()) missing.add(item.code() + " 缺来源");
+            if (mapped && !item.sources().isEmpty()) covered++;
+        }
+        version.issues().stream().filter(i -> "OPEN".equals(i.state()))
+                .forEach(i -> missing.add("未解决问题 " + i.issueId()));
+        feedback.selectList(lambdaQuery(org.example.fashion.verification.entity.Feedback.class)
+                .eq(org.example.fashion.verification.entity.Feedback::getVersionId, versionId)
+                .in(org.example.fashion.verification.entity.Feedback::getState, List.of("OPEN", "PENDING_REVIEW")))
+                .forEach(f -> missing.add("待处理反馈 " + f.getId()));
         int methods = (int) records.stream().map(ResultView::methodName).distinct().count();
         return new Status(tests, records, methods,
-                !tests.isEmpty() && methods >= 2 && missing.isEmpty(), missing);
+                !confirmed.isEmpty() && !tests.isEmpty() && methods >= 2 && missing.isEmpty(), missing,
+                confirmed.size(), covered, confirmed.isEmpty() ? null : (double) covered / confirmed.size());
     }
 }

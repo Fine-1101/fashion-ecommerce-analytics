@@ -14,7 +14,8 @@ final class DocumentChecks {
         long functional = confirmed.stream().filter(r -> "FUNCTIONAL".equals(r.kind())).count();
         var quality = confirmed.stream().filter(r -> "NON_FUNCTIONAL".equals(r.kind())).toList();
         long categories = quality.stream().filter(r -> r.qualityJson() != null)
-                .map(r -> r.qualityJson().get("attribute")).filter(java.util.Objects::nonNull).distinct().count();
+                 .map(r -> r.qualityJson().get("attribute")).filter(java.util.Objects::nonNull)
+                .map(value -> value.toString().trim()).filter(value -> !value.isEmpty()).distinct().count();
         var findings = new ArrayList<String>();
         if (confirmed.size() < 20) findings.add("已确认需求少于20条");
         if (functional < 10) findings.add("功能需求少于10条");
@@ -30,8 +31,11 @@ final class DocumentChecks {
             if (mapped && !r.sources().isEmpty()) covered++;
         }
         for (var r : quality) {
-            if (r.qualityJson() == null || r.qualityJson().isEmpty()) {
-                findings.add(r.code() + " 缺质量条件、指标、阈值与测法");
+            for (String key : List.of("condition", "metric", "threshold", "method")) {
+                Object value = r.qualityJson() == null ? null : r.qualityJson().get(key);
+                if (value == null || value.toString().isBlank()) {
+                    findings.add(r.code() + " 缺质量字段 qualityJson." + key);
+                }
             }
         }
         return new Audit(confirmed.size(), functional, quality.size(), categories,

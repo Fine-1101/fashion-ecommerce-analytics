@@ -79,10 +79,12 @@ public class EvaluationService {
         // The human reference is deliberately excluded from both strategies' prompt and retrieval.
         var response = model.generate(sample.getRunId(), "evaluation-" + strategy,
                 "根据可用事实回答问题，缺少证据时明确说明。问题：" + sample.getQuestion(), evidence);
-        if (response == null || response.callId() == null) throw error(502, "模型未返回真实调用记录");
+        if (response == null || response.callId() == null || response.text() == null || response.text().isBlank()) throw error(502, "模型未返回真实调用记录");
         var quality = new LinkedHashMap<String, Object>();
         quality.put("rawResponse", response.text());
-        quality.put("evidence", evidence);
+        quality.put("evidence", evidence.stream().map(e ->
+                new EvidenceReference(e.chunkId().toString(), e.materialId().toString(),
+                        e.code(), e.revision(), e.locator(), e.cleanedText(), e.score())).toList());
         quality.put("reviewed", false);
         var row = new EvaluationResult();
         row.setSampleId(sampleId);
@@ -98,6 +100,9 @@ public class EvaluationService {
         }
         return row;
     }
+
+    private record EvidenceReference(String chunkId, String materialId, String code, String revision,
+                                     String locator, String cleanedText, Double score) {}
 
     public record Review(int supported, int checked, int correct, int assessed, String reviewer,
                          String userFeedback, String errors, String causes, String improvement, String limitations) {}
@@ -130,7 +135,8 @@ public class EvaluationService {
 
     public record Metric(String strategy, int pairedSamples, int reviewedResults, Long elapsedMs,
                          Long supported, Long checked, Double evidenceSupportRate,
-                         Long correct, Long assessed, Double accuracy) {}
+                         Long correct, Long assessed, Double accuracy, long totalElapsedMs,
+                         List<Long> includedResultIds) {}
 
     public List<Metric> metrics(Long runId, int round) {
         var views = list(runId);
@@ -139,10 +145,12 @@ public class EvaluationService {
         return List.of("DIRECT", "RAG").stream().map(strategy -> {
             long elapsed = 0, supported = 0, checked = 0, correct = 0, assessed = 0;
             int reviewed = 0;
+            var included = new java.util.ArrayList<Long>();
             for (var sample : paired) {
                 var row = sample.results().stream().filter(r -> r.getRoundNo() == round
                         && strategy.equals(r.getStrategy())).findFirst().orElseThrow();
                 elapsed += row.getElapsedMs();
+                included.add(row.getId());
                 var data = quality(row.getQualityJson());
                 if (Boolean.TRUE.equals(data.get("reviewed"))) {
                     reviewed++;
@@ -155,7 +163,7 @@ public class EvaluationService {
             return new Metric(strategy, paired.size(), reviewed,
                     paired.isEmpty() ? null : elapsed / paired.size(), supported, checked,
                     checked == 0 ? null : (double) supported / checked, correct, assessed,
-                    assessed == 0 ? null : (double) correct / assessed);
+                    assessed == 0 ? null : (double) correct / assessed, elapsed, included);
         }).toList();
     }
     private Map<String, Object> quality(String value) {

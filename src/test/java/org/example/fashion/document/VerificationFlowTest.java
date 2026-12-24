@@ -64,6 +64,13 @@ class VerificationFlowTest {
         assertThrows(ResponseStatusException.class, () -> verification.record(32L, test.caseId(),
                 new VerificationServiceImpl.ResultInput("原型测试", "pass", "PASS", "wrong/version")));
         assertThrows(ResponseStatusException.class, () -> trace.find(31L, 131L, test.caseId(), null));
+        verification.record(31L, test.caseId(), new VerificationServiceImpl.ResultInput(
+                "原型测试", "第22行缺失", "FAIL", "prototype/31-failed"));
+        assertFalse(verification.status(31L).complete());
+        verification.record(31L, test.caseId(), new VerificationServiceImpl.ResultInput(
+                "原型测试", "复测30行", "PASS", "prototype/31-retest"));
+        assertTrue(verification.status(31L).complete());
+        assertEquals(4, verification.getResults(31L).size());
     }
     @Test
     void feedbackRequiresApprovedChildAndRegeneratesAllSevenFiles() throws Exception {
@@ -94,6 +101,29 @@ class VerificationFlowTest {
         assertEquals("第22行缺失", impact.feedback().getFacts());
         assertFalse(impact.regression().complete());
         assertEquals("原文-51", impact.affected().getFirst().sources().getFirst().quoteText());
+    }
+
+    @Test
+    void untestedConfirmedRequirementKeepsVerificationIncomplete() {
+        var base = version(61);
+        var first = base.requirements().getFirst();
+        var second = new RequirementView(162L, 61L, "FR-02", "FUNCTIONAL", "运营", "缺图提示",
+                null, null, null, null, null, null, null, null, null, "列出缺口",
+                "CONFIRMED", first.sources());
+        when(requirements.getApprovedVersion(61L)).thenReturn(new VersionView(61L, 1L, "v61", null,
+                "APPROVED", null, "reviewer", null, List.of(first, second), List.of(), List.of(), List.of()));
+        var test = verification.createCase(61L, new VerificationServiceImpl.CaseInput("TC-61", null,
+                "样表", "执行", "完整", List.of(new AcceptanceMapping(161L, "AC-61", "完整"))));
+        for (String method : List.of("角色评审", "原型测试")) {
+            verification.record(61L, test.caseId(),
+                    new VerificationServiceImpl.ResultInput(method, "完整", "PASS", "evidence/61"));
+        }
+        var status = verification.status(61L);
+        assertFalse(status.complete());
+        assertEquals(2, status.confirmedRequirements());
+        assertEquals(1, status.tracedRequirements());
+        assertEquals(0.5, status.traceCoverage());
+        assertTrue(status.unresolved().contains("FR-02 缺测试映射"));
     }
 
 }

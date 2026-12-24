@@ -44,7 +44,7 @@ public class FeedbackService {
         var row = new Feedback();
         row.setVersionId(versionId);
         row.setRawFeedback(required(input.rawFeedback(), "原始反馈"));
-        row.setFacts(required(input.facts(), "观察到的事实"));
+        row.setFacts(input.facts());
         row.setHypothesis(input.hypothesis());
         row.setChangeNote(required(input.changeNote(), "变更建议"));
         row.setState("PENDING_REVIEW");
@@ -84,8 +84,13 @@ public class FeedbackService {
         return row;
     }
 
+    public record RequirementChange(String code,
+            org.example.fashion.requirement.dto.RequirementView before,
+            org.example.fashion.requirement.dto.RequirementView after) {}
+
     public record Impact(Feedback feedback, List<org.example.fashion.verification.dto.TraceRow> affected,
-                         List<String> differences, VerificationServiceImpl.Status regression) {}
+                         List<String> differences, VerificationServiceImpl.Status regression,
+                         List<RequirementChange> comparison) {}
 
     public Impact impact(Long id) {
         var row = feedback.selectById(id);
@@ -94,24 +99,30 @@ public class FeedbackService {
                 .eq(FeedbackRequirement::getFeedbackId, id)).stream()
                 .flatMap(l -> trace.find(row.getVersionId(), l.getRequirementId(), null, null).stream()).toList();
         var differences = new java.util.ArrayList<String>();
+        var comparison = new java.util.ArrayList<RequirementChange>();
         if (row.getNewVersionId() != null) {
             var older = verification.approved(row.getVersionId());
             var newer = verification.approved(row.getNewVersionId());
             for (var item : older.requirements()) {
                 var changed = newer.requirements().stream().filter(r -> item.code().equals(r.code())).findFirst();
-                if (changed.isEmpty()) differences.add("删除 " + item.code());
+                if (changed.isEmpty()) {
+                    differences.add("删除 " + item.code());
+                    comparison.add(new RequirementChange(item.code(), item, null));
+                }
                 else if (!meaning(item).equals(meaning(changed.get()))) {
                     differences.add("修改 " + item.code() + "，请重新验证验收标准");
+                    comparison.add(new RequirementChange(item.code(), item, changed.get()));
                 }
             }
             for (var item : newer.requirements()) {
                 if (older.requirements().stream().noneMatch(r -> item.code().equals(r.code()))) {
                     differences.add("新增 " + item.code());
+                    comparison.add(new RequirementChange(item.code(), null, item));
                 }
             }
         }
         return new Impact(row, affected, differences,
-                row.getNewVersionId() == null ? null : verification.status(row.getNewVersionId()));
+                row.getNewVersionId() == null ? null : verification.status(row.getNewVersionId()), comparison);
     }
 
     @Transactional

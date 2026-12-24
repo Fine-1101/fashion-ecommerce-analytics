@@ -32,6 +32,22 @@ public class ModuleHttpAdvice implements ResponseBodyAdvice<Object> {
         return ResponseEntity.status(409).body(new ApiResponse<>(409, "相同业务记录已经存在，请刷新后查看", null));
     }
 
+    @ExceptionHandler({
+            org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class
+    })
+    public ResponseEntity<ApiResponse<Object>> malformed() {
+        return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON)
+                .body(new ApiResponse<>(400, "请求参数格式不符", null));
+    }
+
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResponse<Object>> integrity() {
+        return ResponseEntity.status(409).contentType(MediaType.APPLICATION_JSON)
+                .body(new ApiResponse<>(409, "关联记录不存在或当前状态不允许保存，请刷新后重试", null));
+    }
+
     @Override
     public boolean supports(MethodParameter method, Class<? extends HttpMessageConverter<?>> converter) {
         return ApiResponse.class.isAssignableFrom(method.getParameterType());
@@ -51,6 +67,16 @@ public class ModuleHttpAdvice implements ResponseBodyAdvice<Object> {
                 var value = object.get(key);
                 if (value.isNumber() && ("id".equals(key) || key.endsWith("Id"))) {
                     object.put(key, value.asString());
+                } else if (key.endsWith("Ids") && value instanceof ArrayNode ids) {
+                    var converted = json.createArrayNode();
+                    for (var id : ids) {
+                        if (id.isNumber()) converted.add(id.asString());
+                        else converted.add(id);
+                    }
+                    object.set(key, converted);
+                } else if (value.isString() && key.endsWith("At") && value.asString().contains("T")) {
+                    object.put(key, java.time.LocalDateTime.parse(value.asString()).format(
+                            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
                 } else {
                     stringifyIds(value);
                 }

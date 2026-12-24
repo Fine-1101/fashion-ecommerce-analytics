@@ -3,14 +3,18 @@ package org.example.fashion.document;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.example.fashion.document.dto.ExportView;
 import org.example.fashion.document.entity.DocumentExport;
 import org.example.fashion.document.entity.DocumentRequirement;
 import org.example.fashion.document.mapper.DocumentExportMapper;
 import org.example.fashion.document.mapper.DocumentRequirementMapper;
-import org.example.fashion.requirement.RequirementService;
-import org.springframework.beans.factory.ObjectProvider;
+import org.example.fashion.requirement.dto.VersionView;
+import org.example.fashion.verification.VerificationService;
+import org.example.fashion.verification.dto.CaseView;
+import org.example.fashion.verification.dto.ResultView;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,26 +22,27 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
+import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
 
 @Service
 public class DocumentServiceImpl implements DocumentService {
     static final String REPORT = "ANALYSIS_REPORT";
     static final List<String> TYPES = List.of(REPORT, "PRD", "SRS", "REQUIREMENTS",
             "TEST_CASES", "TRACE_MATRIX", "CHANGE_LOG");
-    private final ObjectProvider<RequirementService> requirements;
+    private final ApprovedSnapshots snapshots;
     private final DocumentExportMapper exports;
     private final DocumentRequirementMapper mappings;
     private final Path directory;
-    private final org.example.fashion.verification.VerificationService verification;
+    private final VerificationService verification;
     private final DocumentQueryService query;
 
-    public DocumentServiceImpl(ObjectProvider<RequirementService> requirements,
+    public DocumentServiceImpl(ApprovedSnapshots snapshots,
             DocumentExportMapper exports, DocumentRequirementMapper mappings,
-            org.example.fashion.verification.VerificationService verification, DocumentQueryService query,
+            VerificationService verification, DocumentQueryService query,
             @Value("${fashion.document.output-dir:./data/documents}") String directory) {
         this.verification = verification;
         this.query = query;
-        this.requirements = requirements;
+        this.snapshots = snapshots;
         this.exports = exports;
         this.mappings = mappings;
         this.directory = Path.of(directory).toAbsolutePath().normalize();
@@ -46,67 +51,96 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     @Transactional
     public List<ExportView> generate(Long versionId, List<String> types) {
-        if (types == null || types.isEmpty() || !TYPES.containsAll(types) || types.stream().distinct().count() != types.size()) {
+        if (types == null || types.isEmpty() || types.stream().anyMatch(t -> t == null || !TYPES.contains(t))
+                || types.stream().distinct().count() != types.size()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效且不重复的文档类型");
         }
-        if (versionId == null || versionId <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效版本");
-        }
-        var service = requirements.getIfAvailable();
-        if (service == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "批准版本服务尚未接入");
-        }
-        var version = service.getApprovedVersion(versionId);
-        if (version == null || !versionId.equals(version.versionId()) || !"APPROVED".equals(version.state())
-                || version.requirements().stream().anyMatch(r -> !versionId.equals(r.versionId()))
-                || version.issues().stream().anyMatch(i -> !versionId.equals(i.versionId()))
-                || version.reviews().stream().anyMatch(r -> !versionId.equals(r.versionId()))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "请提供指定版本的完整批准快照");
-        }
-
-        var outputViews = new java.util.ArrayList<ExportView>();
+        var version = snapshots.get(versionId);
+        var cases = verification.getCases(versionId);
+        var results = verification.getResults(versionId);
+        validateTests(version, cases, results);
+        var outputs = new ArrayList<ExportView>();
         for (String type : TYPES.stream().filter(types::contains).toList()) {
-        Path file;
+            if ("TRACE_MATRIX".equals(type)) requireMainDocuments(version);
+            Path file = createFile(versionId, type);
+            Map<Long, List<String>> locations;
+            try (var output = Files.newOutputStream(file)) {
+                locations = mainDocument(type)
+                        ? SpecificationDocument.write(version, type, cases, output)
+                        : WorkbookExport.write(version, type, cases, results, query, output);
+            } catch (IOException ex) {
+                throw new IllegalStateException("无法保存成果文件", ex);
+            }
+            var export = new DocumentExport();
+            export.setVersionId(versionId);
+            export.setDocType(type);
+            export.setFilePath(file.toString());
+            exports.insert(export);
+            for (var entry : locations.entrySet()) {
+                for (String section : entry.getValue().stream().distinct().toList()) {
+                    var link = new DocumentRequirement();
+                    link.setDocumentId(export.getId());
+                    link.setRequirementId(entry.getKey());
+                    link.setSectionRef(section);
+                    mappings.insert(link);
+                }
+            }
+            String url = "/api/documents/" + export.getId();
+            outputs.add(new ExportView(export.getId(), versionId, type, url + "/preview", url + "/download"));
+        }
+        return outputs;
+    }
+
+    private void validateTests(VersionView version, List<CaseView> cases, List<ResultView> results) {
+        var requirementIds = version.requirements().stream().map(r -> r.requirementId()).toList();
+        var caseIds = cases.stream().map(CaseView::caseId).toList();
+        if (cases.stream().anyMatch(c -> !version.versionId().equals(c.versionId())
+                || c.mappings().stream().anyMatch(m -> !requirementIds.contains(m.requirementId())))
+                || results.stream().anyMatch(r -> !caseIds.contains(r.caseId()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "测试或执行结果不属于指定版本");
+        }
+    }
+
+    private void requireMainDocuments(VersionView version) {
+        Long versionId = version.versionId();
+        var types = exports.selectList(lambdaQuery(DocumentExport.class)
+                .eq(DocumentExport::getVersionId, versionId)).stream()
+                .filter(row -> mainDocument(row.getDocType()) && Files.isRegularFile(Path.of(row.getFilePath())))
+                .map(DocumentExport::getDocType).distinct().toList();
+        if (!types.containsAll(List.of(REPORT, "PRD", "SRS"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请先生成同版本三份主文档，再导出追踪矩阵");
+        }
+        for (var item : version.requirements()) {
+            var mapped = query.locate(versionId, item.requirementId()).stream()
+                    .map(section -> section.docType()).toList();
+            if (!mapped.containsAll(List.of(REPORT, "PRD", "SRS"))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "主文档缺章节映射，请重新生成后导出");
+            }
+        }
+    }
+
+    private Path createFile(Long versionId, String type) {
         try {
             Files.createDirectories(directory);
-            file = Files.createTempFile(directory, type.toLowerCase() + "-" + versionId + "-", mainDocument(type) ? ".docx" : ".xlsx");
+            Path file = Files.createTempFile(directory, type.toLowerCase() + "-" + versionId + "-",
+                    mainDocument(type) ? ".docx" : ".xlsx");
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
-                    if (status == STATUS_ROLLED_BACK) {
+                    if (status != STATUS_COMMITTED) {
                         try {
                             Files.deleteIfExists(file);
                         } catch (IOException ex) {
                             org.slf4j.LoggerFactory.getLogger(DocumentServiceImpl.class)
-                                    .warn("清理未提交报告失败 {}", file, ex);
+                                    .warn("清理未提交成果失败 {}", file, ex);
                         }
                     }
                 }
             });
-            try (var output = Files.newOutputStream(file)) {
-                if (REPORT.equals(type)) AnalysisReport.write(version, output);
-                else if (mainDocument(type)) SpecificationDocument.write(version, type, verification.getCases(versionId), output);
-                else WorkbookExport.write(version, type, verification, query, output);
-            }
+            return file;
         } catch (IOException ex) {
-            throw new IllegalStateException("无法保存报告", ex);
+            throw new IllegalStateException("无法创建成果文件", ex);
         }
-        var export = new DocumentExport();
-        export.setVersionId(versionId);
-        export.setDocType(type);
-        export.setFilePath(file.toString());
-        exports.insert(export);
-        for (var item : version.requirements()) {
-            var link = new DocumentRequirement();
-            link.setDocumentId(export.getId());
-            link.setRequirementId(item.requirementId());
-            link.setSectionRef(AnalysisReport.section(item));
-            mappings.insert(link);
-        }
-        String url = "/api/documents/" + export.getId();
-        outputViews.add(new ExportView(export.getId(), versionId, type, url + "/preview", url + "/download"));
-        }
-        return outputViews;
     }
 
     static boolean mainDocument(String type) {

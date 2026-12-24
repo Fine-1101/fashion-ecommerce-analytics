@@ -46,25 +46,50 @@ public class DocumentController {
         return ApiResponse.ok(documents.generate(versionId, input.types()));
     }
 
-    @GetMapping(value = "/documents/{documentId}/preview", produces = "text/plain;charset=UTF-8")
+    @GetMapping(value = "/documents/{documentId}/preview", produces = "text/html;charset=UTF-8")
     public String preview(@PathVariable Long documentId) throws IOException {
         var path = report(documentId);
+        var saved = exports.selectById(documentId);
+        var html = new StringBuilder("<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\">");
+        html.append("<title>").append(saved.getDocType()).append(" 版本 ").append(saved.getVersionId()).append("</title>");
+        html.append("<style>body{font:16px/1.6 sans-serif;max-width:1100px;margin:32px auto;padding:0 20px}");
+        html.append("table{border-collapse:collapse;width:100%;margin-bottom:24px}td,th{border:1px solid #ddd;padding:8px;white-space:pre-wrap;vertical-align:top}");
+        html.append("th{background:#eee}h1,h2,h3,p{overflow-wrap:anywhere}p{white-space:pre-wrap}:target{background:#fff3bf}</style>");
+        html.append("<h1>").append(saved.getDocType()).append("，版本 ").append(saved.getVersionId()).append("</h1>");
         if (path.toString().endsWith(".xlsx")) {
             try (var input = Files.newInputStream(path); var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(input)) {
-                var text = new StringBuilder();
                 for (var sheet : book) {
-                    text.append(sheet.getSheetName()).append("\n");
+                    html.append("<h2>").append(escape(sheet.getSheetName())).append("</h2><table>");
                     for (var row : sheet) {
-                        for (var cell : row) text.append(cell.toString()).append("\t");
-                        text.append("\n");
+                        String location = sheet.getSheetName() + "!A" + (row.getRowNum() + 1);
+                        html.append("<tr id=\"").append(escape(location)).append("\">");
+                        for (var cell : row) {
+                            String tag = row.getRowNum() == 0 ? "th" : "td";
+                            html.append("<").append(tag).append(">").append(escape(cell.toString()))
+                                    .append("</").append(tag).append(">");
+                        }
+                        html.append("</tr>");
                     }
+                    html.append("</table>");
                 }
-                return text.toString();
+            }
+        } else {
+            try (var input = Files.newInputStream(path); var doc = new XWPFDocument(input)) {
+                for (var paragraph : doc.getParagraphs()) {
+                    String text = paragraph.getText();
+                    String style = paragraph.getStyle();
+                    String tag = style != null && style.startsWith("Heading") ? "h2" : "p";
+                    html.append("<").append(tag).append(" id=\"").append(escape(text)).append("\">")
+                            .append(escape(text)).append("</").append(tag).append(">");
+                }
             }
         }
-        try (var input = Files.newInputStream(path); var doc = new XWPFDocument(input)) {
-            return String.join("\n", doc.getParagraphs().stream().map(p -> p.getText()).toList());
-        }
+        return html.append("</html>").toString();
+    }
+
+    private String escape(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     @GetMapping("/documents/{documentId}/download")

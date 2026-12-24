@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(properties = "fashion.document.output-dir=target/test-reports")
-@Sql("/document/report-schema.sql")
+@Sql({"/document/report-schema.sql", "/document/verification-schema.sql"})
 class AnalysisReportVersionTest {
     @MockitoBean RequirementService requirements;
     @Autowired DocumentService documents;
