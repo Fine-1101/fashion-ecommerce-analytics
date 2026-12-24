@@ -67,21 +67,44 @@ public class FeedbackService {
         if (!"PENDING_REVIEW".equals(row.getState())) throw error(409, "反馈已处理");
         row.setApprovedBy(required(input.reviewer(), "审核人"));
         if (input.approved()) {
-            var newer = verification.approved(input.newVersionId());
-            var older = verification.approved(row.getVersionId());
-            if (!row.getVersionId().equals(newer.parentId()) || !older.runId().equals(newer.runId())) {
-                throw error(409, "请先由 B 模块提供同一任务下基于原版本批准的新版本");
+            if (input.newVersionId() != null) {
+                row.setNewVersionId(approvedChild(row, input.newVersionId()));
             }
-            row.setNewVersionId(newer.versionId());
             row.setState("APPROVED");
         } else {
             row.setState("RETURNED");
         }
-        row.setApprovedAt(LocalDateTime.now());
+        row.setApprovedAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                .truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
         int updated = feedback.update(row, lambdaQuery(Feedback.class).eq(Feedback::getId, id)
                 .eq(Feedback::getState, "PENDING_REVIEW"));
         if (updated != 1) throw error(409, "反馈已由其他操作处理");
         return row;
+    }
+
+    @Transactional
+    public Feedback associateVersion(Long id, Long newVersionId) {
+        var row = feedback.selectById(id);
+        if (row == null) throw error(404, "反馈不存在");
+        if (!"APPROVED".equals(row.getState())) throw error(409, "请先由人工批准变更");
+        if (row.getNewVersionId() != null) {
+            if (row.getNewVersionId().equals(newVersionId)) return row;
+            throw error(409, "本反馈已经关联其他新版本");
+        }
+        row.setNewVersionId(approvedChild(row, newVersionId));
+        int updated = feedback.update(row, lambdaQuery(Feedback.class).eq(Feedback::getId, id)
+                .eq(Feedback::getState, "APPROVED").isNull(Feedback::getNewVersionId));
+        if (updated != 1) throw error(409, "反馈已由其他操作关联版本，请刷新");
+        return row;
+    }
+
+    private Long approvedChild(Feedback original, Long newVersionId) {
+        var newer = verification.approved(newVersionId);
+        var older = verification.approved(original.getVersionId());
+        if (!original.getVersionId().equals(newer.parentId()) || !older.runId().equals(newer.runId())) {
+            throw error(409, "新版本必须由 B 提供，属于同一任务且基于原版本批准");
+        }
+        return newer.versionId();
     }
 
     public record RequirementChange(String code,

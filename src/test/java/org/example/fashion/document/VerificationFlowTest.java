@@ -126,4 +126,28 @@ class VerificationFlowTest {
         assertTrue(status.unresolved().contains("FR-02 缺测试映射"));
     }
 
+    @Test
+    void approvalCanPrecedeTheNewVersionAndKeepsTheOriginalReviewer() {
+        when(requirements.getApprovedVersion(94L)).thenReturn(version(94));
+        var base = version(95);
+        var child = new VersionView(95L, 1L, "v95", 94L, "APPROVED", null, "B审核员", null,
+                base.requirements(), List.of(), List.of(), List.of());
+        when(requirements.getApprovedVersion(95L)).thenReturn(child);
+        when(requirements.getApprovedVersion(96L)).thenReturn(version(96));
+        var feedbackRow = feedback.create(94L, new FeedbackService.Input(
+                "建议补充缺图提示", null, "可能有缺图未提示", "核对缺图提示", List.of(194L)));
+        var approved = feedback.decide(feedbackRow.getId(), new FeedbackService.Decision("业务代表", true, null));
+        assertEquals("APPROVED", approved.getState());
+        assertNull(approved.getNewVersionId());
+        assertFalse(verification.status(94L).complete());
+        assertThrows(ResponseStatusException.class, () -> feedback.regenerate(feedbackRow.getId(), List.of("PRD")));
+        assertThrows(ResponseStatusException.class, () -> feedback.associateVersion(feedbackRow.getId(), 96L));
+        var linked = feedback.associateVersion(feedbackRow.getId(), 95L);
+        assertEquals(95L, linked.getNewVersionId());
+        assertEquals("业务代表", linked.getApprovedBy());
+        assertEquals(approved.getApprovedAt(), linked.getApprovedAt());
+        assertEquals(95L, feedback.associateVersion(feedbackRow.getId(), 95L).getNewVersionId());
+        assertThrows(ResponseStatusException.class, () -> feedback.associateVersion(feedbackRow.getId(), 96L));
+    }
+
 }

@@ -30,6 +30,13 @@ public class FeedbackController {
         return ApiResponse.ok(feedback.decide(id, input));
     }
 
+    public record VersionInput(Long newVersionId) {}
+
+    @PostMapping("/feedback/{id}/version")
+    public ApiResponse<Feedback> associateVersion(@PathVariable Long id, @RequestBody VersionInput input) {
+        return ApiResponse.ok(feedback.associateVersion(id, input.newVersionId()));
+    }
+
     @GetMapping("/feedback/{id}/impact")
     public ApiResponse<FeedbackService.Impact> impact(@PathVariable Long id) {
         return ApiResponse.ok(feedback.impact(id));

@@ -151,7 +151,8 @@ public class VerificationServiceImpl {
                 .forEach(i -> missing.add("未解决问题 " + i.issueId()));
         feedback.selectList(lambdaQuery(org.example.fashion.verification.entity.Feedback.class)
                 .eq(org.example.fashion.verification.entity.Feedback::getVersionId, versionId)
-                .in(org.example.fashion.verification.entity.Feedback::getState, List.of("OPEN", "PENDING_REVIEW")))
+                .in(org.example.fashion.verification.entity.Feedback::getState, List.of("OPEN", "PENDING_REVIEW", "APPROVED")))
+                .stream().filter(f -> !"APPROVED".equals(f.getState()) || f.getNewVersionId() == null)
                 .forEach(f -> missing.add("待处理反馈 " + f.getId()));
         int methods = (int) records.stream().map(ResultView::methodName).distinct().count();
         return new Status(tests, records, methods,

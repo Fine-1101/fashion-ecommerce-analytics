@@ -6,7 +6,7 @@
 
 Java 21。通过 RequirementService.getApprovedVersion 取得 B 的指定获批快照。
 模型实验通过 A 的 AiService 和 MaterialService 调用，缺服务返回错误，缺证据的 RAG 暂停。
-E 不创建或修改 B 的需求版本。反馈批准前，需由 B 建立同任务下 parentId 指向原版本的新批准版本。
+E 不创建或修改 B 的需求版本。反馈先由人工批准。B 根据批准结果建立并批准新版本，E 再关联同任务下 parentId 指向原版本的新批准版本。已有批准子版本时，也可在审核动作中一并关联。
 
 文件目录可通过 fashion.document.output-dir 配置，默认 ./data/documents。
 该目录包含业务输出，不应加入源码提交。复制项目时须另行保留数据库与输出目录，避免历史记录失去文件。
@@ -28,7 +28,8 @@ GET /api/versions/{versionId}/verification 查询用例、结果及两种方法�
 POST /api/versions/{versionId}/cases 创建验收映射用例。
 POST /api/versions/{versionId}/cases/{caseId}/results 追加执行记录。
 GET、POST /api/versions/{versionId}/feedback 查询或登记事实、假设和变更建议。
-POST /api/feedback/{id}/decision 人工批准或退回，批准需 newVersionId。
+POST /api/feedback/{id}/decision 人工批准或退回，newVersionId 可稍后关联。
+POST /api/feedback/{id}/version 关联 B 提供的批准子版本。
 GET /api/feedback/{id}/impact 查询关联文档、测试、版本差异和回归情况。
 POST /api/feedback/{id}/documents 重新生成已批准变更版本的指定成果。
 GET、POST /api/runs/{runId}/evaluation 管理实验样本和人工参照。
@@ -55,7 +56,7 @@ GET /api/runs/{runId}/evaluation/metrics?roundNo=1 查看同轮次配对统计�
 |D05|七项逐份或批量导出。DOCX 可编辑，XLSX 分表保存来源、用例、实测和评审。失败批次数据库与文件一起回滚。|
 |D06|需求、测试、来源三种入口限定版本查询。章节链接跳转预览段落或真实工作表行，用例链接进入验证详情。|
 |W08、V01|用例独立保存输入与预期，实测按方法与证据追加。两种方法、确认需求测试覆盖、各方法最新结果和未解决反馈共同决定 E 验证状态。|
-|V02|事实、假设、拟议变更分开记录。人工批准需关联 B 的批准子版本，可查看左右差异、受影响文档与测试，再生成新版本文档和登记回归。|
+|V02|事实、假设、拟议变更分开记录。人工批准后关联 B 的批准子版本，可查看左右差异、受影响文档与测试，再生成新版本文档和登记回归。|
 |V03|同样本、同轮次 DIRECT/RAG 配对，保留响应、证据和 callId。人工分子分母统计可复算，零分母不适用，保留改进分析及多轮复测。|
 
 针对性测试包括 DocumentArtifactTest（主文档结构、真实章节、HTML 转义、回滚、草稿拒绝和矩阵前置条件）、
