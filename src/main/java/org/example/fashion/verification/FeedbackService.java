@@ -100,9 +100,7 @@ public class FeedbackService {
             for (var item : older.requirements()) {
                 var changed = newer.requirements().stream().filter(r -> item.code().equals(r.code())).findFirst();
                 if (changed.isEmpty()) differences.add("删除 " + item.code());
-                else if (!java.util.Objects.equals(item.description(), changed.get().description())
-                        || !java.util.Objects.equals(item.acceptance(), changed.get().acceptance())
-                        || !java.util.Objects.equals(item.constraintsText(), changed.get().constraintsText())) {
+                else if (!meaning(item).equals(meaning(changed.get()))) {
                     differences.add("修改 " + item.code() + "，请重新验证验收标准");
                 }
             }
@@ -125,4 +123,11 @@ public class FeedbackService {
         }
         return documents.generate(row.getNewVersionId(), types);
     }
+    private List<Object> meaning(org.example.fashion.requirement.dto.RequirementView item) {
+        return java.util.Arrays.asList(item.code(), item.kind(), item.actor(), item.description(),
+                item.goal(), item.scenario(), item.modelExplanation(), item.constraintsText(),
+                item.flowJson(), item.qualityJson(), item.impact(), item.priority(), item.priorityReason(),
+                item.acceptance(), item.reviewState(), item.sources());
+    }
+
 }
