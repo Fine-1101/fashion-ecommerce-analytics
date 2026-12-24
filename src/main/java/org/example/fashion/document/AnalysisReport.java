@@ -19,6 +19,7 @@ final class AnalysisReport {
             field(doc, "审核人", version.approvedBy());
             field(doc, "批准时间", version.approvedAt());
             field(doc, "业务范围", version.scopeNote());
+            field(doc, "来源与治理", "本报告保留批准快照中的原文引用和定位。资料授权及治理过程请按片段定位查阅原资料记录。");
             for (boolean confirmed : List.of(true, false)) {
                 heading(doc, confirmed ? "已确认需求" : "待确认及退回事项");
                 for (var item : version.requirements()) {

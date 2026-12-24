@@ -22,14 +22,21 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class DocumentServiceImpl implements DocumentService {
     static final String REPORT = "ANALYSIS_REPORT";
+    static final List<String> TYPES = List.of(REPORT, "PRD", "SRS", "REQUIREMENTS",
+            "TEST_CASES", "TRACE_MATRIX", "CHANGE_LOG");
     private final ObjectProvider<RequirementService> requirements;
     private final DocumentExportMapper exports;
     private final DocumentRequirementMapper mappings;
     private final Path directory;
+    private final org.example.fashion.verification.VerificationService verification;
+    private final DocumentQueryService query;
 
     public DocumentServiceImpl(ObjectProvider<RequirementService> requirements,
             DocumentExportMapper exports, DocumentRequirementMapper mappings,
+            org.example.fashion.verification.VerificationService verification, DocumentQueryService query,
             @Value("${fashion.document.output-dir:./data/documents}") String directory) {
+        this.verification = verification;
+        this.query = query;
         this.requirements = requirements;
         this.exports = exports;
         this.mappings = mappings;
@@ -39,8 +46,11 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     @Transactional
     public List<ExportView> generate(Long versionId, List<String> types) {
-        if (!List.of(REPORT).equals(types)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前支持单份需求分析报告");
+        if (types == null || types.isEmpty() || !TYPES.containsAll(types) || types.stream().distinct().count() != types.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效且不重复的文档类型");
+        }
+        if (versionId == null || versionId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择有效版本");
         }
         var service = requirements.getIfAvailable();
         if (service == null) {
@@ -54,10 +64,12 @@ public class DocumentServiceImpl implements DocumentService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "请提供指定版本的完整批准快照");
         }
 
+        var outputViews = new java.util.ArrayList<ExportView>();
+        for (String type : TYPES.stream().filter(types::contains).toList()) {
         Path file;
         try {
             Files.createDirectories(directory);
-            file = Files.createTempFile(directory, "analysis-" + versionId + "-", ".docx");
+            file = Files.createTempFile(directory, type.toLowerCase() + "-" + versionId + "-", mainDocument(type) ? ".docx" : ".xlsx");
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
@@ -72,14 +84,16 @@ public class DocumentServiceImpl implements DocumentService {
                 }
             });
             try (var output = Files.newOutputStream(file)) {
-                AnalysisReport.write(version, output);
+                if (REPORT.equals(type)) AnalysisReport.write(version, output);
+                else if (mainDocument(type)) SpecificationDocument.write(version, type, verification.getCases(versionId), output);
+                else WorkbookExport.write(version, type, verification, query, output);
             }
         } catch (IOException ex) {
             throw new IllegalStateException("无法保存报告", ex);
         }
         var export = new DocumentExport();
         export.setVersionId(versionId);
-        export.setDocType(REPORT);
+        export.setDocType(type);
         export.setFilePath(file.toString());
         exports.insert(export);
         for (var item : version.requirements()) {
@@ -90,6 +104,12 @@ public class DocumentServiceImpl implements DocumentService {
             mappings.insert(link);
         }
         String url = "/api/documents/" + export.getId();
-        return List.of(new ExportView(export.getId(), versionId, REPORT, url + "/preview", url + "/download"));
+        outputViews.add(new ExportView(export.getId(), versionId, type, url + "/preview", url + "/download"));
+        }
+        return outputViews;
+    }
+
+    static boolean mainDocument(String type) {
+        return List.of(REPORT, "PRD", "SRS").contains(type);
     }
 }
