@@ -1,5 +1,9 @@
 HELP.md
 target/
+# 本机环境变量（密钥）不入库；模板见 .env.local.example
+.env.local
+.env
+*.local.properties
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
