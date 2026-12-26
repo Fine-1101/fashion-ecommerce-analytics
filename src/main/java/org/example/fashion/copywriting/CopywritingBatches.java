@@ -26,6 +26,7 @@ class CopywritingBatches {
     private final CopywritingRowMapper rows;
     private final SubmissionReceiptMapper receipts;
     private final WorkflowService workflow;
+    private final CopywritingSupplements supplements;
 
     record Batch(String id, String sourceRef) {
         static Batch of(BusinessBatch batch) {
@@ -35,7 +36,9 @@ class CopywritingBatches {
 
     record Line(String id, int rowNo, String originalText, String generatedText, Integer charCount,
                 String countRule, String checkState, String checkNote, String authorizedBy,
-                LocalDateTime authorizedAt, String submitState, String failureReason, String receiptId) {}
+                LocalDateTime authorizedAt, String submitState, String failureReason, String receiptId,
+                LocalDateTime submittedAt, String submittedText, boolean supplementAvailable,
+                CopywritingSupplements.Supplement supplement) {}
 
     List<Batch> list(long run) {
         return batches.selectList(Wrappers.<BusinessBatch>lambdaQuery()
@@ -43,11 +46,12 @@ class CopywritingBatches {
                 .orderByDesc(BusinessBatch::getId)).stream().map(Batch::of).toList();
     }
 
-    void requireBatch(long run, long id) {
+    BusinessBatch requireBatch(long run, long id) {
         BusinessBatch batch = batches.selectById(id);
         if (batch == null || batch.getRunId() != run || !"COPYWRITING".equals(batch.getBatchType())) {
             throw new ResponseStatusException(NOT_FOUND, "当前任务中未找到该文案批次");
         }
+        return batch;
     }
 
     @Transactional
@@ -84,11 +88,18 @@ class CopywritingBatches {
         var records = rows.selectList(Wrappers.<CopywritingRow>lambdaQuery()
                 .eq(CopywritingRow::getBatchId, batch).orderByAsc(CopywritingRow::getRowNo));
         if (records.isEmpty()) return List.of();
-        Map<Long,String> ids = receipts.selectList(Wrappers.<SubmissionReceipt>lambdaQuery()
+        boolean available = supplements.available();
+        Map<Long, CopywritingSupplements.Supplement> facts = available ? supplements.forBatch(batch) : Map.of();
+        Map<Long, SubmissionReceipt> byRow = receipts.selectList(Wrappers.<SubmissionReceipt>lambdaQuery()
                 .in(SubmissionReceipt::getRowId, records.stream().map(CopywritingRow::getId).toList()))
-                .stream().collect(Collectors.toMap(SubmissionReceipt::getRowId, r -> r.getId().toString()));
-        return records.stream().map(r -> new Line(r.getId().toString(), r.getRowNo(), r.getOriginalText(),
+                .stream().collect(Collectors.toMap(SubmissionReceipt::getRowId, r -> r));
+        return records.stream().map(r -> {
+            var receipt = byRow.get(r.getId());
+            return new Line(r.getId().toString(), r.getRowNo(), r.getOriginalText(),
                 r.getGeneratedText(), r.getCharCount(), r.getCountRule(), r.getCheckState(), r.getCheckNote(),
-                r.getAuthorizedBy(), r.getAuthorizedAt(), r.getSubmitState(), r.getFailureReason(), ids.get(r.getId()))).toList();
+                r.getAuthorizedBy(), r.getAuthorizedAt(), r.getSubmitState(), r.getFailureReason(), receipt == null ? null : receipt.getId().toString(),
+                receipt == null ? null : receipt.getCreatedAt(), receipt == null ? null : receipt.getSubmittedText(),
+                available, facts.get(r.getId()));
+        }).toList();
     }
 }

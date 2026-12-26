@@ -48,6 +48,52 @@ class CopywritingFlowTest {
     }
 
     @Test
+    void supplementsKeepTheOriginalAndExportAllRows(@Autowired CopywritingExport export) throws Exception {
+        long run = workflow.create().getId();
+        long batch = Long.parseLong(batches.create(run, workbook(), "课程测试").id());
+        var line = batches.lines(run, batch).getFirst();
+        long id = Long.parseLong(line.id());
+        assertTrue(line.supplementAvailable());
+        assertThrows(ResponseStatusException.class, () -> rows.supplement(run, batch, id, "COOLMAX", "样品单"));
+        rows.supplement(run, batch, id, "170克坑条纹针织", "样品单");
+        when(ai.generate(eq(run), eq("商品文案生成"), contains("客户补充：170克"), anyList()))
+                .thenReturn(new ModelResult(12L, CANDIDATE));
+        rows.generate(run, batch, id);
+        var draft = batches.lines(run, batch).getFirst();
+        assertEquals("coolmax", draft.originalText());
+        assertEquals("样品单", draft.supplement().source());
+        assertEquals(CANDIDATE, draft.generatedText());
+        assertThrows(ResponseStatusException.class, () -> rows.supplement(run, batch, id, "其他特点", "资料"));
+        var bytes = export.export(run, batch).getBody();
+        try (var book = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes))) {
+            var sheet = book.getSheetAt(0);
+            assertEquals(30, sheet.getLastRowNum());
+            assertEquals("coolmax", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals(CANDIDATE, sheet.getRow(1).getCell(4).getStringCellValue());
+            assertEquals(31, sheet.getRow(30).getCell(0).getNumericCellValue());
+        }
+    }
+
+    @Test
+    void catchesUnfoundedClaimsEvenWhenModelPasses(@Autowired CopywritingRules rules) {
+        when(ai.generate(eq(1L), eq("商品文案生成"), anyString(), anyList()))
+                .thenReturn(new ModelResult(6L, "过短稿|||"+ CANDIDATE + "|||"+ CANDIDATE + "最"));
+        assertEquals(CANDIDATE, rules.generate(1L, MATERIAL, 3, 1L, null, null));
+        assertTrue(CopywritingRules.needsInfo(" CoolMax® "));
+        assertTrue(CopywritingRules.needsInfo("暂无资料"));
+        assertEquals(4, CopywritingRules.count("文 \nA　😀。"));
+        when(ai.generate(anyLong(), anyString(), anyString(), anyList()))
+                .thenReturn(new ModelResult(3L, "{\"pass\":true,\"reason\":\"测试\"}"));
+        var verdict = rules.check(1L, MATERIAL, CANDIDATE + " 99%棉");
+        assertEquals("FAIL", verdict.state());
+        assertTrue(verdict.note().contains("99%"));
+        var unit = rules.check(1L, MATERIAL, CANDIDATE + "170克/平方米");
+        assertTrue(unit.note().contains("原资料缺少数值依据：170克/平方米"));
+        assertEquals("FAIL", rules.check(1L, MATERIAL, CANDIDATE + "限 时").state());
+        assertEquals("FAIL", rules.check(1L, MATERIAL, "短文案").state());
+    }
+
+    @Test
     void preservesSourceRowsAndScopesBatches() throws Exception {
         long run = workflow.create().getId();
         long batch = Long.parseLong(batches.create(run, workbook(), "课程测试").id());
@@ -90,6 +136,8 @@ class CopywritingFlowTest {
         rows.check(run, batch, id);
         rows.authorize(run, batch, "审核员", Map.of(id, CANDIDATE));
         assertThrows(ResponseStatusException.class, () -> rows.receive(run, batch, id, "另一条文案"));
+        assertThrows(ResponseStatusException.class, () -> rows.check(run, batch, id));
+        assertThrows(ResponseStatusException.class, () -> rows.authorize(run, batch, "其他人", Map.of(id, CANDIDATE)));
         var approved = batches.lines(run, batch).get(1);
         rows.recordFailure(run, batch, approved, "测试页暂时离线");
         assertEquals("FAILED", batches.lines(run, batch).get(1).submitState());
@@ -118,6 +166,10 @@ class CopywritingFlowTest {
         assertEquals("FAIL", batches.lines(run, batch).get(1).checkState());
         rows.check(run, batch, id);
         assertTrue(batches.lines(run, batch).get(1).checkNote().contains("无依据"));
+        when(ai.generate(eq(run), eq("商品文案修订"), contains("无依据"), anyList()))
+                .thenReturn(new ModelResult(5L, "人工确认前保留原稿"));
+        assertEquals("人工确认前保留原稿", rows.revise(run, batch, id, CANDIDATE));
+        assertEquals(CANDIDATE, batches.lines(run, batch).get(1).generatedText());
         assertThrows(ResponseStatusException.class, () -> rows.authorize(run, batch, "审核员", Map.of(id, CANDIDATE)));
     }
 }

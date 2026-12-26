@@ -14,6 +14,7 @@ class CopywritingController {
     private final CopywritingRows rows;
     private final FormSubmission form;
 
+    record SupplementInput(String facts, String source) {}
     record Draft(String text, String previous) {}
     record Authorization(String reviewer, Map<Long,String> selection) {}
 
@@ -38,10 +39,22 @@ class CopywritingController {
         return ApiResponse.ok(null);
     }
 
+    @PostMapping("/{batch}/rows/{id}/supplement")
+    ApiResponse<?> supplement(@PathVariable long run, @PathVariable long batch, @PathVariable long id,
+                              @RequestBody SupplementInput input) {
+        rows.supplement(run, batch, id, input.facts(), input.source());
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/{batch}/rows/{id}/generate")
     ApiResponse<?> generate(@PathVariable long run, @PathVariable long batch, @PathVariable long id) {
         rows.generate(run, batch, id);
         return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/{batch}/rows/{id}/revise")
+    ApiResponse<?> revise(@PathVariable long run, @PathVariable long batch, @PathVariable long id, @RequestBody Draft draft) {
+        return ApiResponse.ok(Map.of("text", rows.revise(run, batch, id, draft.previous())));
     }
 
     @PostMapping("/{batch}/rows/{id}/check")
